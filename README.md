@@ -43,7 +43,17 @@ When you press the brightness keys, drag the Control Center slider or let auto-b
 
 ## Installation
 
-Download `NitSync-<version>.zip` from the [latest release](https://github.com/shiinayane/NitSync/releases/latest), unzip it and move **NitSync.app** to **Applications**. The app is signed with a Developer ID and notarized by Apple.
+With [Homebrew](https://brew.sh):
+
+```bash
+brew tap shiinayane/tap
+brew trust --cask shiinayane/tap/nitsync
+brew install --cask shiinayane/tap/nitsync
+```
+
+Homebrew doesn't load casks from third-party taps by default; `brew trust` trusts only this one.
+
+Or download `NitSync-<version>.zip` from the [latest release](https://github.com/shiinayane/NitSync/releases/latest), unzip it and move **NitSync.app** to **Applications**. The app is signed with a Developer ID and notarized by Apple.
 
 Open it once; a sun icon appears in the menu bar. Choose **Open at Login** in its menu to start it automatically.
 
@@ -122,7 +132,7 @@ Turn off **Open at Login** and quit NitSync. Then, with the calibrated displays 
 open -a NitSync --args --reset-color
 ```
 
-Finally move NitSync.app to the Trash. Its settings are in `~/Library/Preferences/local.nitsync.plist`.
+Finally move NitSync.app to the Trash, or run `brew uninstall --cask nitsync` if you installed it with Homebrew. Its settings are in `~/Library/Preferences/local.nitsync.plist`.
 
 ## Limitations
 

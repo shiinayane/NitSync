@@ -43,7 +43,17 @@
 
 ## 安装
 
-从[最新版本](https://github.com/shiinayane/NitSync/releases/latest)下载 `NitSync-<版本>.zip`，解压后把 **NitSync.app** 拖进「应用程序」。应用已用 Developer ID 签名并通过 Apple 公证。
+用 [Homebrew](https://brew.sh)：
+
+```bash
+brew tap shiinayane/tap
+brew trust --cask shiinayane/tap/nitsync
+brew install --cask shiinayane/tap/nitsync
+```
+
+Homebrew 默认不加载第三方 tap 里的 cask，`brew trust` 只信任这一个 cask。
+
+或者从[最新版本](https://github.com/shiinayane/NitSync/releases/latest)下载 `NitSync-<版本>.zip`，解压后把 **NitSync.app** 拖进「应用程序」。应用已用 Developer ID 签名并通过 Apple 公证。
 
 打开一次后，菜单栏会出现太阳图标。在菜单里勾选 **登录时启动** 即可开机自动运行。
 
@@ -122,7 +132,7 @@ xcrun notarytool store-credentials NitSync --apple-id <Apple ID> --team-id <团�
 open -a NitSync --args --reset-color
 ```
 
-最后把 NitSync.app 移到废纸篓。设置保存在 `~/Library/Preferences/local.nitsync.plist`。
+最后把 NitSync.app 移到废纸篓（用 Homebrew 安装的话运行 `brew uninstall --cask nitsync`）。设置保存在 `~/Library/Preferences/local.nitsync.plist`。
 
 ## 局限
 

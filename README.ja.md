@@ -43,7 +43,17 @@
 
 ## インストール
 
-[最新のリリース](https://github.com/shiinayane/NitSync/releases/latest)から `NitSync-<バージョン>.zip` をダウンロードして展開し、**NitSync.app** を「アプリケーション」フォルダに移動します。Developer ID で署名され、Apple の公証を受けています。
+[Homebrew](https://brew.sh) の場合:
+
+```bash
+brew tap shiinayane/tap
+brew trust --cask shiinayane/tap/nitsync
+brew install --cask shiinayane/tap/nitsync
+```
+
+Homebrew は標準ではサードパーティの tap にある cask を読み込みません。`brew trust` はこの cask だけを信頼します。
+
+または、[最新のリリース](https://github.com/shiinayane/NitSync/releases/latest)から `NitSync-<バージョン>.zip` をダウンロードして展開し、**NitSync.app** を「アプリケーション」フォルダに移動します。Developer ID で署名され、Apple の公証を受けています。
 
 一度開くと、メニューバーに太陽のアイコンが表示されます。自動で起動させるには、メニューの **ログイン時に開く** を選びます。
 
@@ -122,7 +132,7 @@ xcrun notarytool store-credentials NitSync --apple-id <Apple ID> --team-id <チ�
 open -a NitSync --args --reset-color
 ```
 
-最後に NitSync.app をゴミ箱に入れます。設定は `~/Library/Preferences/local.nitsync.plist` にあります。
+最後に NitSync.app をゴミ箱に入れます（Homebrew でインストールした場合は `brew uninstall --cask nitsync`）。設定は `~/Library/Preferences/local.nitsync.plist` にあります。
 
 ## 制限事項
 
