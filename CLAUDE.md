@@ -28,7 +28,8 @@ open build/NitSync.app --args --reset-color      # 清除颜色校准、换回�
 | `Localization.swift` | `L("English text")` / `L("format %1$@", args…)`：按英文原文查本地化表，缺译文时显示英文 |
 | `SyncEngine.swift` | 采样循环、渐变跟随、按 SDR/HDR 分发；`DDCWriter` 串行化 DDC 写入 |
 | `BuiltinDisplay.swift` | 读内屏 nit（`disp0` 帧缓冲的 `IOMFBBrightnessLevel`） |
-| `DDC.swift` | IOAVService 上的 DDC/CI 读写，读 EDID |
+| `DDC.swift` | IOAVService 上的 DDC/CI 读写，读 EDID；信号源（VCP 0x60）读写和能力字符串 |
+| `InputSource.swift` | 信号源值的名字（DisplayPort、HDMI 1…）；同类只有一个时不带编号 |
 | `EDID.swift` | 解析厂商、型号、序列号、CTA-861 HDR 静态元数据 |
 | `HDRBrightness.swift` | HDR 模式：DisplayServices 设系统亮度级别，读外接帧缓冲的 nit |
 | `Screens.swift` | NSScreen/CGDisplay ↔ DDC 显示器的对应（靠 EDID 数字） |
@@ -60,6 +61,13 @@ open build/NitSync.app --args --reset-color      # 清除颜色校准、换回�
 
 - **内屏亮度**：`disp0` 下 `IOMobileFramebufferShim` 的 `IOMFBBrightnessLevel`，16.16 定点，单位 nit。它是背光级别，等于 SDR 白 × 当前 EDR 余量（`NSScreen.maximumExtendedDynamicRangeColorComponentValue`）：屏上有 EDR（HDR）内容时余量在约 2 s 内升到 16，读数跟着涨到上千 nit，SDR 白和画面都不变；内容消失后余量要过一段时间才降回。平时余量也常是 1.2 而不是 1。实测 SDR 白 86 nit 时，余量 1.2 读 103，余量 16 读 1378，爬升过程中两者之比偏差不超过 2 %；余量降回（内容消失约 15 s 后，约 2 s 降完）时外接屏也不动。用参考预设做了绝对校验：「HDR 视频（P3-ST 2084）」SDR 白固定 100 nit，读数 1000、余量 10（屏上没有 HDR 内容也是 10）；「摄影（P3-D65）」固定 160 nit，读数 160、余量 1。所以 NitSync 用读数 ÷ 余量（`BuiltinDisplay.sdrNits`）；外接帧缓冲的读数不受 EDR 影响，不用除。亮度键会让这个值在约 250 ms 内渐变（ease-out）；`DisplayServicesSetBrightness` 则是一步跳过去。
 - **DDC**：`DCPAVServiceProxy`（`Location == "External"`）+ `IOAVServiceCreateWithService` / `WriteI2C` / `ReadI2C`，地址 0x37/0x51。DDC/CI 要求两次命令间隔 ≥ 50 ms，`DDCWriter` 用 60 ms。读 VCP 的回复（AW2725Q 实测）：`6E 88 02 00 10 00 00 64 00 22 E2`，最后一字节是 0x50 与前面所有字节的异或；有这个帧头但校验不对就当作读坏了，重读（读坏的最大值会影响整个会话）；完全没有帧头的回复仍按 `02 00 <vcp>` 认（别的显示器或转接器可能格式不同，不能因此丢掉整台显示器）。
+- **信号源（VCP 0x60）**：AW2725Q 实测（Mac 经 HDMI 口接在 HDMI 1）：
+  - **能力字符串**：0xF3 请求、0xE3 回复，每段最多 32 字节，空段结束。共 514 字节、18 段、约 2.7 s，所以按显示器缓存在 `inputSources`（只存非空列表），每次启动只对没缓存的读一次；读失败本次运行不再重试。列表为空的显示器没有信号源菜单。信号源列表写作 `60( 0F 11 12)`（DP、HDMI 1、HDMI 2，MCCS 标准值），只在 `vcp(` 段里匹配。
+  - **读回的值**：低字节是正在显示的信号源。高字节看起来是这条线接的口（HDMI 1 上读 0x1111，切到 HDMI 2 后读 0x1112），但只从一个口读过，也可能是个常数或「默认输入」，**没验证**。所以只有见过显示器正在显示高字节那个口之后，才把它当作本机的口（`InputState.link`）；高字节为 0 或从没对上的显示器没有「本机的口」，不打「这台 Mac」的标，也不暂停跟随。`max` 字段是无意义的 14。（试过用「NitSync 上次从哪个口切走」来猜本机的口，但第一次切换如果是从别的电脑切回本机，就会猜反、一直暂停，所以去掉了。）
+  - **切换时的行为**：写一次就切换，0.15 s 内读回新值，没有空回复以外的问题。切走后 macOS 一直保留这块屏（active、分辨率不变、不触发重新配置），DDC 服务也一直在，从 Mac 能切回来。
+  - **读到别人的回复**：切换前后几秒，偶尔读到能力字符串片段（`FD)mccs_ver`）等别的主机的回复，像是各输入共用一个回复缓冲区。校验和能挡掉，重读即可；写完紧接着的读会收到空回复 `6E 80 BE`。
+  - **SDR 暂停跟随**：背光所有输入共用，显示别的信号源时 SDR 跟随暂停（`showsOtherInput`）。只在这时每 2 s 读一次信号源（闲置时），读不到也继续读，切回本机的口时强制重发亮度。平时不轮询：启动、打开菜单、切换之后各读一次。所以用显示器按键切走时不会暂停，和加这个功能之前一样。HDR 只改 Mac 自己的输出，不用暂停。SDR 下实测：切到 HDMI 2 后把内屏调暗，外屏 DDC 亮度一直停在 75；切回 HDMI 1 后立刻发出新值 29，之后照常跟随。
+  - LG 很多型号要用 0xF4、来源地址 0x50 和自家的值，没有实现（没有设备可测，据报道某些固件上 0x50 命令有风险）。
 - **EDID**：`IOAVServiceCopyEDID`，从 DDC 用的同一个服务取，不产生 DDC 通信。
 - **屏幕对应**：`CGDisplayVendorNumber` / `ModelNumber` / `SerialNumber` 等于 EDID 里的原始厂商号、产品码、数字序列号。外接帧缓冲（`dispextN`）上的 `DisplayAttributes.ProductAttributes` 也有同样三个数（`LegacyManufacturerID`、`ProductID`、`SerialNumber`）。DDC 服务在 `dcpextN` 下，和 `dispextN` 不在一棵子树里，所以都靠 EDID 数字对应，不靠注册表路径。
 - **HDR 判断**：`NSScreen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1`。HDR 下显示器接收并保存 DDC 亮度值，但不改背光。
@@ -118,6 +126,7 @@ DDC 读写可以用 `DDC.swift` + `EDID.swift` 加一个小 `main.swift` 单独�
 - 只处理能通过 DDC 发现的外接屏，HDR 路径也是（发现阶段依赖 DDC）。
 - SDR 路径的渐变受 DDC 速度限制，只在 HDR 模式下实测过平滑效果。
 - 多台外接屏的匹配、切换和校准没在实机上测过。
+- 信号源切换只在 AW2725Q 上实测过（HDR 和 SDR 各一次，都是从 Mac 的菜单切走再切回）；没测过用显示器按键切回、别的品牌、Mac 接在 DP 口时高字节是否也对。菜单可以用 System Events 测：`osascript` 点 `menu bar item 1 of menu bar 1`；界面跟随系统语言，提示行时有时无，所以找信号源那项要找「有子菜单的项」，不能按位置。
 - 颜色校准的答题流程（题间熄灭、结果页、保存、多轮平均）没法自动化测试（发不了按键事件），只有算法做过模拟验证，界面靠截图检查。用户实际走过一轮白色。
 - 原色预览是把候选描述文件换算出的设备值按屏幕当前色彩空间画出来，假设窗口合成时这一步不再转换；没有仪器，无法直接测量。
 - 系统更新可能改动以上任何私有接口或注册表属性。

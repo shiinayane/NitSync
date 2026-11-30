@@ -14,6 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let calibrateItem = NSMenuItem(title: L("Brightness Calibration…"), action: #selector(openCalibration), keyEquivalent: "")
     private let colorItem = NSMenuItem(title: L("Color Calibration…"), action: #selector(openColorCalibration), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: L("Open at Login"), action: #selector(toggleLogin), keyEquivalent: "")
+    /// Input select, one submenu for all monitors; hidden when none offers inputs.
+    private let inputItem = NSMenuItem(title: L("Input"), action: nil, keyEquivalent: "")
+    /// What the input submenu was built from (without check marks), to rebuild only on change.
+    private var inputLayout: [String] = []
     private var shownSymbol = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -26,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for item in [syncItem, calibrateItem, colorItem, loginItem] { item.target = self }
         menu.items = [
             statusLine, noteLine, .separator(),
-            syncItem, calibrateItem, colorItem, .separator(),
+            inputItem, syncItem, calibrateItem, colorItem, .separator(),
             loginItem,
             NSMenuItem(title: L("Quit NitSync"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"),
         ]
@@ -89,11 +93,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var menuOpen = false
 
     func menuWillOpen(_ menu: NSMenu) {
+        guard menu == statusItem.menu else { return }
         menuOpen = true
+        engine.checkInputs()
         refresh()
     }
 
-    func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+    func menuDidClose(_ menu: NSMenu) {
+        if menu == statusItem.menu { menuOpen = false }
+    }
 
     private func refresh() {
         let symbol = engine.enabled ? "sun.max" : "sun.min"
@@ -111,6 +119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lines = [L("External: %@", engine.searching ? L("searching…") : "—")]
         } else {
             lines = engine.monitors.map { m in
+                if engine.showsOtherInput(m.key), let state = engine.inputs[m.key], let shown = state.shown {
+                    return "→  \(m.name)  " + L("showing %@", InputSource.name(shown, among: state.available))
+                }
                 if engine.isHDR(m.key) {
                     return "→  \(m.name)  HDR · " + (engine.effectiveHDRNits(m.key).map { String(format: "%.0f nit", $0) } ?? "—")
                 }
@@ -118,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         setMonitorLines(lines)
+        setInputMenu()
 
         // HDR monitors match by nits and need no calibration.
         let uncalibrated = engine.monitors.filter { !engine.isHDR($0.key) && !engine.calibration(for: $0.key).isCalibrated }
@@ -151,6 +163,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for (i, item) in monitorLines.enumerated() { menu.insertItem(item, at: start + i) }
         }
         for (item, title) in zip(monitorLines, titles) where item.title != title { item.title = title }
+    }
+
+    /// The input submenu: each monitor's inputs (under its name when there are several),
+    /// the one on screen checked, this Mac's marked. Rebuilt only when its items change, so
+    /// an open submenu just has its check marks updated.
+    private func setInputMenu() {
+        let offering = engine.monitors.filter { !(engine.inputs[$0.key]?.available.isEmpty ?? true) }
+        var entries: [(title: String, key: String?, value: Int, on: Bool)] = []
+        for m in offering {
+            guard let state = engine.inputs[m.key] else { continue }
+            if offering.count > 1 { entries.append((m.name, nil, 0, false)) }
+            for value in state.available {
+                let name = InputSource.name(value, among: state.available)
+                let title = engine.ownInput(m.key) == value ? L("%@ (this Mac)", name) : name
+                entries.append((title, m.key, value, state.shown == value))
+            }
+        }
+        inputItem.isHidden = entries.isEmpty
+        let layout = entries.map { "\($0.title)\t\($0.key ?? "")\t\($0.value)" }
+        if layout != inputLayout || inputItem.submenu == nil {
+            inputLayout = layout
+            let submenu = NSMenu()
+            submenu.autoenablesItems = false
+            for entry in entries {
+                let item = NSMenuItem(title: entry.title, action: entry.key == nil ? nil : #selector(selectInput(_:)), keyEquivalent: "")
+                item.target = self
+                item.isEnabled = entry.key != nil
+                item.indentationLevel = entry.key != nil && offering.count > 1 ? 1 : 0
+                item.representedObject = entry.key.map { [$0, entry.value] as [Any] }
+                submenu.addItem(item)
+            }
+            inputItem.submenu = submenu
+        }
+        for (item, entry) in zip(inputItem.submenu?.items ?? [], entries) {
+            let state: NSControl.StateValue = entry.on ? .on : .off
+            if item.state != state { item.state = state }
+        }
+    }
+
+    @objc private func selectInput(_ sender: NSMenuItem) {
+        guard sender.state != .on, let pair = sender.representedObject as? [Any],
+              let key = pair.first as? String, let value = pair.last as? Int else { return }
+        engine.switchInput(key, to: value)
     }
 
     @objc private func toggleSync() {

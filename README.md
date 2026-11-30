@@ -33,6 +33,7 @@ When you press the brightness keys, drag the Control Center slider or let auto-b
 - **Color calibration against the built-in display.** Match the external's white point, three gray levels (tint and lightness) and red/green/blue primaries by eye, using forced-choice questions that are robust to noisy judgments.
 - **Stored in an ICC profile.** Color corrections are written into a profile for the external display, so they apply system-wide and keep working when NitSync isn't running.
 - **Per-monitor.** Monitors are told apart by their EDID, so each keeps its own calibration across ports and reconnects.
+- **Input switching.** Switch the monitor to another computer from the menu, and back again.
 - **Localized** in English, Japanese, Simplified Chinese and Traditional Chinese.
 
 ## Requirements
@@ -93,6 +94,12 @@ Each question is a two-way choice ("Compared with the built-in display, which wa
 
 This matches the two screens for your eyes. It doesn't make the external display colorimetrically accurate; that needs a colorimeter.
 
+### Switching inputs
+
+**Input** in the menu lists the inputs the monitor reports (DisplayPort, HDMI 1, HDMI 2…); the one on screen is checked, and the one this Mac is plugged into is marked when the monitor reports it. Choose one to switch.
+
+macOS keeps the display while the monitor shows another computer, so windows can still be moved onto it. An SDR monitor's backlight is shared by all its inputs, so while a monitor that reports this Mac's input shows another one, brightness following pauses until it's back. Many LG monitors use their own commands for this and aren't supported yet.
+
 ## How it works
 
 - **Built-in luminance.** The built-in panel's framebuffer reports its SDR white level in nits (`IOMFBBrightnessLevel`). macOS's private DisplayServices notifies before a brightness change starts, which wakes NitSync's sampling loop.
@@ -140,6 +147,7 @@ Finally move NitSync.app to the Trash, or run `brew uninstall --cask nitsync` if
 - In HDR, macOS offers SDR white between about 4 and 200 nit; when the built-in display is brighter, the external stays at its maximum.
 - DDC is slow, so following in SDR comes in visible steps of about 60 ms; HDR follows smoothly.
 - If the monitor is in a preset that locks brightness, or another app (Lunar, MonitorControl, BetterDisplay…) also writes DDC, results will fight. Apps that rewrite gamma tables (f.lux…) override the white and gray correction.
+- Input switching has only been tested on a Dell monitor; the list comes from what the monitor reports, which isn't always accurate.
 - Primaries only affect color-managed content, which is nearly everything on macOS but not every game or video player.
 - Color calibration has only been tested with an HDR external monitor; multiple external monitors haven't been tested on real hardware.
 

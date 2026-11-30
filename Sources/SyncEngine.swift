@@ -53,11 +53,72 @@ final class DDCWriter {
             for m in self.monitors {
                 guard let percent = batch[m.key] else { continue }
                 let value = Int((percent / 100 * Double(m.maxValue)).rounded())
+                self.pace()
                 if !DDC.write(m.service, vcp: DDC.brightnessVCP, value: value) { ok = false }
             }
             if !ok, let onFailure = self.onFailure { DispatchQueue.main.async(execute: onFailure) }
         }
     }
+
+    /// Waits out the 60 ms since the last command; input reads and writes run on the same
+    /// queue between brightness writes.
+    private func pace() {
+        let ready = lastWrite.uptimeNanoseconds + 60_000_000
+        let now = DispatchTime.now().uptimeNanoseconds
+        if ready > now { usleep(UInt32((ready - now) / 1000)) }
+        lastWrite = .now()
+    }
+
+    /// Input values each monitor's capabilities string lists, for the given keys (a few
+    /// seconds per monitor). A monitor whose string can't be read is left out, to try again
+    /// on the next discovery; one that lists no inputs comes back empty.
+    func readInputLists(for keys: Set<String>, _ done: @escaping ([String: [Int]]) -> Void) {
+        queue.async {
+            var lists: [String: [Int]] = [:]
+            for m in self.monitors where keys.contains(m.key) {
+                self.pace()
+                if let caps = DDC.capabilities(m.service) { lists[m.key] = DDC.inputs(inCapabilities: caps) }
+                self.lastWrite = .now()
+            }
+            DispatchQueue.main.async { done(lists) }
+        }
+    }
+
+    /// Current input per monitor key, for the given keys; a monitor that doesn't answer is left out.
+    func readInputs(for keys: Set<String>, _ done: @escaping ([String: (shown: Int, link: Int?)]) -> Void) {
+        queue.async {
+            var found: [String: (shown: Int, link: Int?)] = [:]
+            for m in self.monitors where keys.contains(m.key) {
+                self.pace()
+                found[m.key] = DDC.readInput(m.service)
+                self.lastWrite = .now()
+            }
+            DispatchQueue.main.async { done(found) }
+        }
+    }
+
+    func setInput(_ value: Int, for key: String, _ done: @escaping (Bool) -> Void) {
+        queue.async {
+            var ok = false
+            if let m = self.monitors.first(where: { $0.key == key }) {
+                self.pace()
+                ok = DDC.write(m.service, vcp: DDC.inputVCP, value: value)
+                self.lastWrite = .now()
+            }
+            DispatchQueue.main.async { done(ok) }
+        }
+    }
+}
+
+/// A monitor's input select: what it offers, what it shows, and which input is this Mac.
+struct InputState: Equatable {
+    /// From the capabilities string; empty when it lists none.
+    var available: [Int]
+    /// Input on screen, from the last read (or the last switch, until the next read).
+    var shown: Int?
+    /// Input this Mac is plugged into: the high byte of the input reply (`DDC.readInput`),
+    /// once the monitor has been seen showing that input. Nil for monitors that don't report it.
+    var link: Int?
 }
 
 /// How a monitor's brightness is driven, decided from what macOS is sending it.
@@ -299,6 +360,7 @@ final class SyncEngine {
         } else {
             colorCalibrations = [:]
         }
+        inputLists = defaults.dictionary(forKey: "inputSources") as? [String: [Int]] ?? [:]
         writer.onFailure = { [weak self] in self?.scheduleRediscover(after: 3) }
     }
 
@@ -359,6 +421,100 @@ final class SyncEngine {
         tick(reschedule: false)
     }
 
+    // MARK: - Input select
+
+    /// Input select per monitor key, for monitors whose capabilities string lists inputs.
+    private(set) var inputs: [String: InputState] = [:]
+    /// Input lists from capabilities strings, by key; cached because reading one takes
+    /// seconds. Only non-empty lists are kept, so a bad first read is retried next launch.
+    private var inputLists: [String: [Int]] {
+        didSet { defaults.set(inputLists, forKey: "inputSources") }
+    }
+    /// Keys whose capabilities string was tried this session: not retried until relaunch.
+    private var inputListTried: Set<String> = []
+    private var inputCheckRunning = false
+    private var lastInputCheck = Date.distantPast
+
+    /// The input this Mac is plugged into, when the monitor reports it (`InputState.link`).
+    func ownInput(_ key: String) -> Int? { inputs[key]?.link }
+
+    /// True when the monitor shows another input than this Mac's. macOS keeps the display
+    /// connected meanwhile (measured), so this is the only way to tell. Monitors that don't
+    /// report their link are never taken as away: their brightness keeps following.
+    func showsOtherInput(_ key: String) -> Bool {
+        guard let shown = inputs[key]?.shown, let own = ownInput(key) else { return false }
+        return shown != own
+    }
+
+    func switchInput(_ key: String, to value: Int) {
+        guard inputs[key] != nil else { return }
+        writer.setInput(value, for: key) { [weak self] ok in
+            guard let self else { return }
+            if ok { self.updatingInputs { self.inputs[key]?.shown = value } }
+            self.onUpdate?()
+            // Read back what the monitor actually shows once it has switched.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.checkInputs() }
+        }
+    }
+
+    /// Reads which input the monitors show: `keys`, or every monitor with input select (at
+    /// launch, when the menu opens, after a switch). A monitor that doesn't answer keeps its
+    /// last state; one that is away keeps being polled, so a switch back is still noticed.
+    func checkInputs(_ keys: Set<String>? = nil) {
+        let targets = keys ?? Set(inputs.keys)
+        guard !targets.isEmpty, !inputCheckRunning else { return }
+        inputCheckRunning = true
+        lastInputCheck = Self.clock()
+        writer.readInputs(for: targets) { [weak self] found in
+            guard let self else { return }
+            self.inputCheckRunning = false
+            self.updatingInputs {
+                for (key, reply) in found where self.inputs[key] != nil {
+                    self.inputs[key]!.shown = reply.shown
+                    // The high byte is taken as this Mac's input only once the monitor has
+                    // been seen showing it, so a monitor that puts something else there
+                    // (a constant, a default input) isn't taken as away for good.
+                    guard let link = reply.link, self.inputs[key]!.available.contains(link) else { continue }
+                    if reply.shown == link || self.inputs[key]!.link == link { self.inputs[key]!.link = link }
+                }
+            }
+            self.onUpdate?()
+        }
+    }
+
+    /// Applies a change to `inputs`; a monitor coming back to this Mac's input gets its
+    /// brightness sent again.
+    private func updatingInputs(_ change: () -> Void) {
+        let before = Set(monitors.map(\.key).filter(showsOtherInput))
+        change()
+        let after = Set(monitors.map(\.key).filter(showsOtherInput))
+        if !before.isSubset(of: after) { forceNextWrite = true }
+    }
+
+    /// After discovery: input select for the monitors found, reading capabilities strings
+    /// not cached yet (once per session per monitor), then what they show.
+    private func refreshInputs() {
+        var next: [String: InputState] = [:]
+        for m in monitors {
+            guard let list = inputLists[m.key], !list.isEmpty else { continue }
+            next[m.key] = inputs[m.key] ?? InputState(available: list)
+            next[m.key]!.available = list
+        }
+        inputs = next
+        let missing = Set(monitors.map(\.key).filter { inputLists[$0]?.isEmpty ?? true }).subtracting(inputListTried)
+        guard !missing.isEmpty else { return checkInputs() }
+        inputListTried.formUnion(missing)
+        writer.readInputLists(for: missing) { [weak self] lists in
+            guard let self else { return }
+            let lists = lists.filter { !$0.value.isEmpty }
+            self.inputLists.merge(lists) { $1 }
+            for (key, list) in lists where self.monitors.contains(where: { $0.key == key }) {
+                self.inputs[key] = InputState(available: list)
+            }
+            self.checkInputs()
+        }
+    }
+
     // MARK: - Hardware discovery
 
     private func refreshHardware() {
@@ -379,6 +535,7 @@ final class SyncEngine {
             self.colors.reset()
             self.applyColor()
             self.installMissingProfiles()
+            self.refreshInputs()
             self.onUpdate?()
         }
     }
@@ -495,6 +652,10 @@ final class SyncEngine {
             // Only while there is a reading to follow: with the built-in off or the lid closed
             // the external keeps its brightness, and changes made in System Settings stay.
             if enabled, !manualOverride, builtinAvailable { correctHDR(now: now) }
+            // SDR monitors share one backlight between inputs: while one shows another input,
+            // its following pauses and its input is polled, to resume once it's back.
+            let away = Set(monitors.map(\.key).filter { !isHDR($0) && showsOtherInput($0) })
+            if !wasActive, !away.isEmpty, now.timeIntervalSince(lastInputCheck) >= 2 { checkInputs(away) }
         }
 
         var easing = false
@@ -561,6 +722,8 @@ final class SyncEngine {
                 setHDR(nits: shown * colorCompensation(m.key), key: m.key, display: id, now: now)
                 continue
             }
+            // The backlight would change another computer's picture too.
+            if showsOtherInput(m.key) { continue }
             let value = calibration(for: m.key).value(forNits: shown, uncalibratedMaxNits: m.uncalibratedMaxNits)
             let v = value.rounded()
             let changed = sentPercent[m.key].map { v != $0 && (arrived || abs(value - $0) >= 0.75) } ?? true

@@ -16,6 +16,7 @@ enum DDC {
     }
 
     static let brightnessVCP: UInt8 = 0x10
+    static let inputVCP: UInt8 = 0x60
 
     private typealias CreateFn = @convention(c) (CFAllocator?, io_service_t) -> Unmanaged<CFTypeRef>?
     private typealias I2CFn = @convention(c) (CFTypeRef, UInt32, UInt32, UnsafeMutableRawPointer, UInt32) -> IOReturn
@@ -94,6 +95,63 @@ enum DDC {
             }
         }
         return nil
+    }
+
+    /// Input select (VCP 0x60). The low byte is the input on screen. The AW2725Q's high byte
+    /// looks like the input this link is plugged into (over HDMI 1: 0x1111, and 0x1112 after
+    /// switching to HDMI 2), but it was only seen from one port, so it could also be a
+    /// constant; the engine trusts it only after seeing it shown. A 0 high byte is no link.
+    static func readInput(_ svc: CFTypeRef) -> (shown: Int, link: Int?)? {
+        guard let reply = read(svc, vcp: inputVCP) else { return nil }
+        let high = reply.current >> 8
+        return (reply.current & 0xFF, high == 0 ? nil : high)
+    }
+
+    /// The monitor's capabilities string (DDC/CI request 0xF3, read in fragments of up to 32
+    /// bytes until an empty one). Slow (AW2725Q: 514 bytes, 18 fragments, 2.7 s), so callers
+    /// cache it. A fragment that fails its checksum or echoes the wrong offset is read again:
+    /// around input switches the AW2725Q's replies sometimes carry another host's fragments.
+    static func capabilities(_ svc: CFTypeRef) -> String? {
+        guard let write = writeFn, let read = readFn else { return nil }
+        var bytes: [UInt8] = []
+        while bytes.count < 4096 {
+            let offset = bytes.count
+            var fragment: [UInt8]?
+            for attempt in 0..<5 where fragment == nil {
+                usleep(attempt == 0 ? 60_000 : 120_000)
+                var request: [UInt8] = [0x83, 0xF3, UInt8(offset >> 8), UInt8(offset & 0xFF), 0]
+                request[4] = request[0..<4].reduce(0x6E ^ 0x51, ^)
+                guard write(svc, chipAddress, dataAddress, &request, UInt32(request.count)) == kIOReturnSuccess else { continue }
+                usleep(60_000)
+                // 6E, 0x80 | length, E3, offset (2 bytes), up to 32 data bytes, checksum.
+                var buf = [UInt8](repeating: 0, count: 38)
+                guard read(svc, chipAddress, dataAddress, &buf, UInt32(buf.count)) == kIOReturnSuccess else { continue }
+                let length = Int(buf[1] & 0x7F)
+                guard buf[0] == 0x6E, buf[1] & 0x80 != 0, buf[2] == 0xE3, (3...35).contains(length),
+                      Int(buf[3]) << 8 | Int(buf[4]) == offset,
+                      buf[0..<(length + 2)].reduce(0x50, ^) == buf[length + 2] else { continue }
+                fragment = Array(buf[5..<(length + 2)])
+            }
+            guard let fragment else { return nil }
+            if fragment.isEmpty { break }
+            bytes += fragment
+        }
+        return String(decoding: bytes.filter { $0 != 0 }, as: UTF8.self)
+    }
+
+    /// Input values a capabilities string lists for VCP 0x60, e.g. `60( 0F 11 12)` on the
+    /// AW2725Q. Only the `vcp(…)` section counts. Some monitors list values they don't take,
+    /// or none at all; the list is what the menu offers, nothing more.
+    static func inputs(inCapabilities caps: String) -> [Int] {
+        guard let start = caps.range(of: "vcp(") else { return [] }
+        let section = String(caps[start.upperBound...])
+        guard let regex = try? NSRegularExpression(pattern: "(?:^|[\\s()])60\\(([0-9A-Fa-f\\s]*)\\)"),
+              let match = regex.firstMatch(in: section, range: NSRange(section.startIndex..., in: section)),
+              let range = Range(match.range(at: 1), in: section) else { return [] }
+        var seen = Set<Int>()
+        return section[range].split(whereSeparator: \.isWhitespace)
+            .compactMap { Int($0, radix: 16) }
+            .filter { (1...0xFF).contains($0) && seen.insert($0).inserted }
     }
 
     static func write(_ svc: CFTypeRef, vcp: UInt8, value: Int) -> Bool {
