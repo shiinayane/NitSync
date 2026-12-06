@@ -95,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         guard menu == statusItem.menu else { return }
         menuOpen = true
+        engine.rediscoverIfMissing()
         engine.checkInputs()
         refresh()
     }

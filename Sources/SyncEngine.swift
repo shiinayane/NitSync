@@ -529,6 +529,7 @@ final class SyncEngine {
             guard let self else { return }
             var seen = Set<String>()
             self.monitors = found.filter { seen.insert($0.key).inserted }
+            self.noteDiscovery(found: self.monitors.count)
             self.migrateLegacyCalibration()
             self.searching = false
             self.forceNextWrite = true
@@ -550,7 +551,49 @@ final class SyncEngine {
         defaults.removeObject(forKey: "calibration")
     }
 
+    /// Waits between discoveries that found nothing while macOS shows an external display.
+    /// A monitor waking from standby with the Mac takes a few seconds to answer DDC: the
+    /// discovery 2 s after a wake missed the AW2725Q, and the old flat 60 s retry left it
+    /// "not found" for a minute or two.
+    private static let missRetryDelays: [Double] = [2, 5, 10, 30, 60]
+    /// Discoveries in a row that found nothing although an external display was online.
+    private var discoveryMisses = 0
+    /// Seconds after the last discovery before the loop tries again while nothing is found.
+    private var discoveryRetryDelay = 60.0
+
+    private func noteDiscovery(found count: Int) {
+        guard count == 0 else {
+            if discoveryMisses > 0 { NSLog("NitSync: found %ld DDC monitor(s) after %ld empty discoveries", count, discoveryMisses) }
+            discoveryMisses = 0
+            discoveryRetryDelay = 60
+            return
+        }
+        // No external display at all (lid open, nothing plugged in): the slow fallback is enough.
+        guard Self.externalDisplayOnline() else {
+            discoveryRetryDelay = 60
+            return
+        }
+        discoveryRetryDelay = Self.missRetryDelays[min(discoveryMisses, Self.missRetryDelays.count - 1)]
+        discoveryMisses += 1
+        NSLog("NitSync: an external display is online but no DDC monitor answered (try %ld); retrying in %.0f s", discoveryMisses, discoveryRetryDelay)
+    }
+
+    private static func externalDisplayOnline() -> Bool {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) == 0 }
+    }
+
+    /// Opening the menu with no monitor found looks again right away.
+    func rediscoverIfMissing() {
+        guard monitorCount == 0, !searching else { return }
+        refreshHardware()
+    }
+
     private func scheduleRediscover(after seconds: Double) {
+        // A wake, reconfiguration or DDC failure is a fresh start for the quick retries.
+        discoveryMisses = 0
         guard !rediscoverScheduled else { return }
         rediscoverScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
@@ -675,7 +718,7 @@ final class SyncEngine {
         // With no reading (lid closed, panel asleep) the monitor keeps its last value.
 
         // Wake and reconfiguration already trigger discovery; this is only a slow fallback.
-        if monitorCount == 0, !searching, now.timeIntervalSince(lastDiscovery) > 60 {
+        if monitorCount == 0, !searching, now.timeIntervalSince(lastDiscovery) > discoveryRetryDelay {
             refreshHardware()
         }
 
